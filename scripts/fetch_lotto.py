@@ -27,7 +27,7 @@ DATA_PATH = os.path.join(
     "data",
     "lotto-history.json",
 )
-DHLOTTERY_URL = "https://www.dhlottery.co.kr/common.do?method=getLottoNumber&drwNo={}"
+DHLOTTERY_URL = "https://www.dhlottery.co.kr/lt645/selectPstLt645Info.do?srchLtEpsd={}"
 NAVER_SEARCH_URL = "https://search.naver.com/search.naver?where=nexearch&query={}"
 KST = timezone(timedelta(hours=9))
 FIRST_DRAW_DATE = date(2002, 12, 7)
@@ -37,28 +37,42 @@ def calc_draw_date(draw_no: int) -> str:
     return (FIRST_DRAW_DATE + timedelta(days=(draw_no - 1) * 7)).strftime("%Y-%m-%d")
 
 
-def fetch_from_dhlottery(draw_no: int, timeout: int = 4):
+def fetch_from_dhlottery(draw_no: int, timeout: int = 6):
     url = DHLOTTERY_URL.format(draw_no)
     headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; DropTableLottoBot/1.0)",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
         "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Referer": "https://www.dhlottery.co.kr/",
     }
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-        if data.get("returnValue") == "success":
-            return [
-                int(data["drwNo"]),
-                str(data["drwNoDate"]),
-                int(data["drwtNo1"]),
-                int(data["drwtNo2"]),
-                int(data["drwtNo3"]),
-                int(data["drwtNo4"]),
-                int(data["drwtNo5"]),
-                int(data["drwtNo6"]),
-                int(data["bnusNo"]),
-            ]
-        return "NOT_FOUND"
+        payload = json.loads(resp.read().decode("utf-8"))
+        items = (payload.get("data") or {}).get("list") or []
+        if not items:
+            return "NOT_FOUND"
+        row = items[0]
+        if int(row["ltEpsd"]) != draw_no:
+            return "NOT_FOUND"
+        ymd = str(row.get("ltRflYmd", ""))
+        draw_date = (
+            f"{ymd[0:4]}-{ymd[4:6]}-{ymd[6:8]}"
+            if len(ymd) == 8 and ymd.isdigit()
+            else calc_draw_date(draw_no)
+        )
+        return [
+            int(row["ltEpsd"]),
+            draw_date,
+            int(row["tm1WnNo"]),
+            int(row["tm2WnNo"]),
+            int(row["tm3WnNo"]),
+            int(row["tm4WnNo"]),
+            int(row["tm5WnNo"]),
+            int(row["tm6WnNo"]),
+            int(row["bnsWnNo"]),
+        ]
 
 
 def _query_naver(query_text: str, draw_no: int, timeout: int = 10):
@@ -76,7 +90,14 @@ def _query_naver(query_text: str, draw_no: int, timeout: int = 10):
         html = resp.read().decode("utf-8", errors="ignore")
 
     # 현재 페이지가 요청한 회차 결과인지 검증 (미추첨 회차 요청 시 최신 회차가 뜨는 것 방지)
-    m_round = re.search(r'class=["\']_lotto-btn-current["\'][^>]*>.*?(\d+)\s*회', html, re.S)
+    # 2026년 12월 네이버 개편 마크업(_select_trigger) + 기존 마크업(_lotto-btn-current) 모두 지원
+    m_round = re.search(
+        r'class=["\'][^"\']*_select_trigger[^"\']*["\'][^>]*>\s*(\d+)\s*회차(?:\s*\((\d{4})\.(\d{2})\.(\d{2})\.\))?',
+        html,
+        re.S,
+    )
+    if not m_round:
+        m_round = re.search(r'class=["\']_lotto-btn-current["\'][^>]*>.*?(\d+)\s*회', html, re.S)
     if not m_round:
         m_round = re.search(r'<a[^>]*class=["\'][^"\']*select[^"\']*["\'][^>]*>\s*(\d+)\s*회', html)
     if not m_round:
@@ -95,8 +116,11 @@ def _query_naver(query_text: str, draw_no: int, timeout: int = 10):
     if len(win_nums) != 6 or len(bonus_nums) != 1:
         raise RuntimeError(f"{draw_no}회차 번호 추출 개수 오류: win={win_nums}, bonus={bonus_nums}")
 
-    m_date = re.search(r'\((\d{4})\.(\d{2})\.(\d{2})\.\)', html)
-    draw_date = f"{m_date.group(1)}-{m_date.group(2)}-{m_date.group(3)}" if m_date else calc_draw_date(draw_no)
+    if m_round.lastindex and m_round.lastindex >= 4 and m_round.group(2):
+        draw_date = f"{m_round.group(2)}-{m_round.group(3)}-{m_round.group(4)}"
+    else:
+        m_date = re.search(r'\((\d{4})\.(\d{2})\.(\d{2})\.\)', html)
+        draw_date = f"{m_date.group(1)}-{m_date.group(2)}-{m_date.group(3)}" if m_date else calc_draw_date(draw_no)
 
     return [draw_no, draw_date] + win_nums + [bonus_nums[0]]
 
