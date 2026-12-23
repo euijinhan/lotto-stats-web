@@ -34,4 +34,6 @@ jobs:
           else
             git commit -m "chore: update lotto history ($(TZ=Asia/Seoul date +'%Y-%m-%d %H:%M KST'))"
             git push
+            # jsDelivr CDN 캐시 즉시 무효화 (블로그 즉시 반영)
+            curl -fsSL "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@main/data/lotto-history.json" || true
           fi
